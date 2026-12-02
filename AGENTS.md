@@ -5,10 +5,24 @@
 
 This repository is prepared for both Codex and Claude Code. `AGENTS.md` is the single instruction file for every agent; keep durable project instructions here.
 
-### Start Here
-- [README.md](README.md) — README.
-- [ARCHITECTURE.md](ARCHITECTURE.md) — architecture, system boundaries, and verification.
-- [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md) — agent guide.
+### Key Paths
+- `Ice/Main/` — entrypoint (`IceApp.swift`), `AppDelegate.swift`, central `AppState.swift`, `Updates.swift`.
+- `Ice/MenuBar/MenuBarManager.swift` — high-level menu bar state.
+- `Ice/MenuBar/Modern/` — macOS 27 backend (`ModernMenuBarManager.swift`, `ModernItemEnumerator.swift`).
+- `Ice/MenuBar/MenuBarItems/` — item discovery and image cache before macOS 27.
+- `Ice/MenuBar/ControlItem/`, `IceBar/`, `LayoutBar/`, `Search/` — control items, Ice Bar, layout and search UI.
+- `Ice/Utilities/Defaults.swift`, `Migration.swift` — stored settings and migrations.
+- `MenuBarItemService/` — XPC helper for macOS 26 discovery.
+- `IceTests/` — XCTest suite; `scripts/` — build cleanup and script tests.
+
+### Reference Docs
+Read only when the task needs it:
+- [ARCHITECTURE.md](ARCHITECTURE.md) — structural or multi-module changes, startup, system boundaries, manual QA.
+- [docs/MACOS_27.md](docs/MACOS_27.md) — changes to `Ice/MenuBar/Modern/` or macOS 27 behavior.
+- [docs/TESTING.md](docs/TESTING.md) — running or changing XCTest and its CI.
+- [docs/INSTALLER_TESTING.md](docs/INSTALLER_TESTING.md) — changes to `build-and-install.sh` or its tests.
+- [FREQUENT_ISSUES.md](FREQUENT_ISSUES.md) — known user problems; [README.md](README.md) — features and install.
+- `docs-internal/` — dated fix reviews; search by topic for menu bar regressions.
 
 ### Common Commands
 - Xcode project: inspect schemes with `xcodebuild -list -project Ice.xcodeproj` before building.
