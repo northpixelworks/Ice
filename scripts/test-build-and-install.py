@@ -124,6 +124,9 @@ elif name == "rm":
             fail()
         if mode == "prune_rm_fail" and target.parent.name == "Ice-backups.noindex":
             fail()
+        if mode == "interrupt_during_prune" and target.parent.name == "Ice-backups.noindex":
+            # Install verified, launch not yet reached; rm still finishes.
+            interrupt()
         if target.is_symlink() or target.is_file():
             target.unlink()
         elif target.exists():
@@ -157,6 +160,11 @@ elif name == "mktemp":
 elif name in ("open", "pkill", "sleep"):
     if name == "open":
         assert args == [dest]
+        if mode == "interrupt_during_open":
+            # Signal lands while open runs; open still succeeds.
+            interrupt()
+        if mode == "open_fail":
+            fail()
     if name == "pkill" and mode == "interrupt_during_pkill":
         # Signal lands while pkill runs; pkill still succeeds.
         interrupt()
@@ -552,6 +560,60 @@ class InstallerTests(unittest.TestCase):
         signed = [args[-1] for name, args in self.events if name == "codesign" and "--sign" in args]
         self.assertEqual(Path(signed[-1]).name, "Ice.app")
         self.assertEqual({Path(x).suffix for x in signed[:-1]}, {".xpc", ".framework"})
+        self.assert_clean()
+
+    def assert_new_installed(self):
+        self.assertEqual((self.dest / "Contents/version").read_text(), "new", self.result.stdout)
+        self.assertEqual((self.backup / "Contents/version").read_text(), "old")
+
+    def test_success_launches_once(self):
+        self.assertEqual(self.run_install(stop=True, launch=True).returncode, 0, self.result.stdout)
+        self.assertEqual(self.opens(), [[str(self.dest)]])
+
+    def test_signal_during_prune_launches_new_app_once(self):
+        # Install verified, Ice stopped, interrupted before the launch step.
+        self.make_backups(*(f"Ice-20261028-10000{n}.app" for n in range(6)))
+        self.assertEqual(self.run_install("interrupt_during_prune", stop=True, launch=True).returncode,
+                         -signal.SIGTERM, self.result.stdout)
+        self.assert_new_installed()
+        self.assertEqual(self.opens(), [[str(self.dest)]])
+        self.assertNotIn("restoring", self.result.stdout)
+        self.assert_clean()
+
+    def test_ctrl_c_during_prune_launches_new_app_once(self):
+        self.env["TEST_SIGNAL"] = "INT"
+        self.make_backups(*(f"Ice-20261028-10000{n}.app" for n in range(6)))
+        self.assertEqual(self.run_install("interrupt_during_prune", stop=True, launch=True).returncode,
+                         -signal.SIGINT, self.result.stdout)
+        self.assert_new_installed()
+        self.assertEqual(self.opens(), [[str(self.dest)]])
+        self.assert_clean()
+
+    def test_signal_during_prune_respects_no_launch(self):
+        self.make_backups(*(f"Ice-20261028-10000{n}.app" for n in range(6)))
+        self.assertEqual(self.run_install("interrupt_during_prune", stop=True).returncode, -signal.SIGTERM)
+        self.assert_new_installed()
+        self.assertEqual(self.opens(), [])
+        self.assert_clean()
+
+    def test_signal_during_prune_does_not_launch_app_it_did_not_stop(self):
+        self.make_backups(*(f"Ice-20261028-10000{n}.app" for n in range(6)))
+        self.assertEqual(self.run_install("interrupt_during_prune", launch=True).returncode, -signal.SIGTERM)
+        self.assert_new_installed()
+        self.assertEqual(self.opens(), [])
+        self.assert_clean()
+
+    def test_signal_during_open_does_not_open_twice(self):
+        self.assertEqual(self.run_install("interrupt_during_open", stop=True, launch=True).returncode,
+                         -signal.SIGTERM, self.result.stdout)
+        self.assert_new_installed()
+        self.assertEqual(self.opens(), [[str(self.dest)]])
+        self.assert_clean()
+
+    def test_open_failure_keeps_status_and_install(self):
+        self.assertEqual(self.run_install("open_fail", stop=True, launch=True).returncode, 23, self.result.stdout)
+        self.assert_new_installed()
+        self.assertEqual(self.opens(), [[str(self.dest)]])
         self.assert_clean()
 
     # Concurrency: a second installer runs while the first is held at a gate.

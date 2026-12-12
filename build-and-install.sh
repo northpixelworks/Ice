@@ -14,6 +14,8 @@ INSTALL_STARTED=0
 COPY_STARTED=0
 PENDING_SIGNAL=""
 ICE_STOPPED=0
+# Set right before the one launch, so recovery never opens Ice a second time.
+LAUNCH_DONE=0
 DEFER_SIGNALS=0
 DESTINATION_APP_PATH="${ICE_INSTALL_APP_PATH:-/Applications/Ice.app}"
 [[ "$DESTINATION_APP_PATH" == *.app ]] || { echo "ERROR: ICE_INSTALL_APP_PATH must end in .app: $DESTINATION_APP_PATH"; exit 1; }
@@ -97,9 +99,10 @@ release_install_lock() {
 }
 
 # Recovery never starts an app this installer did not stop, and honors
-# ICE_INSTALL_NO_LAUNCH. Recovery itself runs once, so this opens at most once.
+# ICE_INSTALL_NO_LAUNCH. LAUNCH_DONE keeps it to one open per run.
 relaunch_if_stopped() {
-  if [[ "$ICE_STOPPED" == "1" && "${ICE_INSTALL_NO_LAUNCH:-0}" != "1" ]]; then
+  if [[ "$ICE_STOPPED" == "1" && "$LAUNCH_DONE" != "1" && "${ICE_INSTALL_NO_LAUNCH:-0}" != "1" ]]; then
+    LAUNCH_DONE=1
     open "$DESTINATION_APP_PATH" || true
   fi
 }
@@ -108,6 +111,11 @@ relaunch_if_stopped() {
 # backup back so a failed install never leaves Ice missing or half-copied.
 restore_backup_if_incomplete() {
   if [[ "$INSTALL_DONE" == "1" ]]; then
+    # Verified install, interrupted before its launch (e.g. while pruning):
+    # start the new app if this installer stopped the old one.
+    if [[ -e "$DESTINATION_APP_PATH" ]]; then
+      relaunch_if_stopped
+    fi
     return 0
   fi
   if [[ "$INSTALL_STARTED" != "1" ]]; then
@@ -517,7 +525,17 @@ prune_backups
 
 if [[ "${ICE_INSTALL_NO_LAUNCH:-0}" != "1" ]]; then
   echo "=== Launching ==="
-  open "$DESTINATION_APP_PATH"
+  # Hold signals while open runs: a signal now must not make recovery open again.
+  DEFER_SIGNALS=1
+  LAUNCH_DONE=1
+  launch_status=0
+  open "$DESTINATION_APP_PATH" || launch_status=$?
+  DEFER_SIGNALS=0
+  if [[ -n "$PENDING_SIGNAL" ]]; then
+    on_signal "$PENDING_SIGNAL"
+  fi
+  # Keep open's failure status, as before.
+  (( launch_status == 0 )) || exit "$launch_status"
 fi
 
 if [[ "$SIGNING_IDENTITY" == "-" ]]; then

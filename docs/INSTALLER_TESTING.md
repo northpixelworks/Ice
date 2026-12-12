@@ -38,7 +38,7 @@ environment in a folder named `Ice fork`) still works.
 
 ## Coverage and expected behavior
 
-The 34 black-box tests invoke the complete production installer (plus one
+The 60 black-box tests invoke the complete production installer (plus one
 harness self-test for the `..` guard):
 
 | Scenario | Expected result |
@@ -65,6 +65,8 @@ harness self-test for the `..` guard):
 | Removing incomplete app fails during rollback | Leave backup recoverable at its original path; never move it into the partial app; clean staging |
 | Moving backup back fails | Keep backup at reported path; clean staging; preserve original error status |
 | Successful replacement | Sign nested bundles before containing app; verify before launch; retain old backup |
+| SIGTERM or Ctrl-C after the verified install, while pruning backups (before the launch step) | New app and backup kept, no rollback; new app opened exactly once only if the installer stopped Ice and launch is enabled; exit by the signal |
+| Signal while the final `open` runs, or `open` fails | Signal held until `open` returns, so Ice is opened exactly once; `open`'s failure status is kept; lock and staging cleaned |
 | Explicit ad-hoc opt-in | Sign with `-`; do not create an identity |
 | Second installer while the first holds the lock (after the backup name is chosen, or during the copy) | Exit 75 before building, keychain or `/Applications` work; old app, partial copy and backup untouched; first installer finishes with exactly one backup |
 | Any normal, failed or signal exit | Lock released last, after recovery and cleanup |
