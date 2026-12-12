@@ -34,8 +34,9 @@ def safe(value):
 def fail():
     sys.exit(23)
 def interrupt():
-    # Like a closed terminal: bash runs its EXIT trap once this command returns.
-    os.kill(os.getppid(), signal.SIGTERM)
+    # Like a closed terminal (or Ctrl-C with TEST_SIGNAL=INT): bash runs its trap
+    # once this command returns.
+    os.kill(os.getppid(), getattr(signal, "SIG" + os.environ.get("TEST_SIGNAL", "TERM")))
 def wait_at_gate():
     # Hold this installer inside its critical section until the test releases it.
     gate = root / "gate"
@@ -156,8 +157,14 @@ elif name == "mktemp":
 elif name in ("open", "pkill", "sleep"):
     if name == "open":
         assert args == [dest]
-    if name == "pkill" and mode == "not_running":
+    if name == "pkill" and mode == "interrupt_during_pkill":
+        # Signal lands while pkill runs; pkill still succeeds.
+        interrupt()
+    if name == "pkill" and mode in ("not_running", "interrupt_during_sleep_not_running"):
         sys.exit(1)
+    if name == "sleep" and mode.startswith("interrupt_during_sleep"):
+        # Ice already stopped, nothing moved yet.
+        interrupt()
     if name == "sleep" and mode == "block_after_preflight":
         # The backup name is chosen but the old app not yet moved: the race window.
         wait_at_gate()
@@ -409,15 +416,35 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(any(name == "open" for name, _ in self.events))
         self.assert_clean()
 
+    def opens(self):
+        return [args for name, args in self.events if name == "open"]
+
     def test_backup_move_failure_leaves_app(self):
-        self.assertEqual(self.run_install("backup_move_fail").returncode, 23)
+        # Ice was stopped, the original stayed in place: start it again, once.
+        self.assertEqual(self.run_install("backup_move_fail", stop=True, launch=True).returncode, 23)
         self.assert_old()
+        self.assertEqual(self.opens(), [[str(self.dest)]])
         self.assert_clean()
 
-    def test_backup_dir_failure_leaves_app(self):
-        self.backups.write_text("not a directory")  # mkdir -p fails
-        self.assertNotEqual(self.run_install().returncode, 0)
+    def test_backup_move_failure_respects_no_launch(self):
+        self.assertEqual(self.run_install("backup_move_fail", stop=True).returncode, 23)
         self.assert_old()
+        self.assertEqual(self.opens(), [])
+        self.assert_clean()
+
+    def test_backup_move_failure_does_not_launch_app_it_did_not_stop(self):
+        self.assertEqual(self.run_install("backup_move_fail", launch=True).returncode, 23)
+        self.assert_old()
+        self.assertEqual(self.opens(), [])
+        self.assert_clean()
+
+    def test_backup_dir_failure_leaves_app_running(self):
+        self.backups.write_text("not a directory")  # mkdir -p fails
+        self.assertNotEqual(self.run_install(stop=True, launch=True).returncode, 0)
+        self.assert_old()
+        # The folder is prepared before stopping Ice, so Ice was never stopped.
+        self.assertFalse(any(name in ("pkill", "open", "mv") for name, _ in self.events))
+        self.assertIn("Could not create the backup folder", self.result.stdout)
         self.assert_clean()
 
     def test_restore_move_failure_keeps_backup_and_cleans_staging(self):
@@ -458,9 +485,49 @@ class InstallerTests(unittest.TestCase):
         self.assert_clean()
 
     def test_partial_backup_keeps_original(self):
-        self.assertEqual(self.run_install("backup_partial_fail").returncode, 23)
+        self.assertEqual(self.run_install("backup_partial_fail", stop=True, launch=True).returncode, 23)
         self.assert_old()
         self.assertTrue((self.backup / "partial").exists())
+        self.assertEqual(self.opens(), [[str(self.dest)]])
+        self.assert_clean()
+
+    def assert_interrupted_before_move(self, sig, opens):
+        self.assertEqual(self.result.returncode, -sig, self.result.stdout)
+        self.assert_old()
+        self.assertFalse(any(name in ("mv", "rm") and str(self.dest) in args for name, args in self.events))
+        self.assertFalse(any(name == "ditto" and args[-1] == str(self.dest) for name, args in self.events))
+        self.assertEqual(self.opens(), opens)
+        self.assertEqual(list(self.backups.iterdir()), [])
+        self.assert_clean()
+
+    def test_sigterm_during_pause_after_stop_relaunches_original(self):
+        self.run_install("interrupt_during_sleep", stop=True, launch=True)
+        self.assert_interrupted_before_move(signal.SIGTERM, [[str(self.dest)]])
+
+    def test_ctrl_c_during_pause_after_stop_relaunches_original(self):
+        self.env["TEST_SIGNAL"] = "INT"
+        self.run_install("interrupt_during_sleep", stop=True, launch=True)
+        self.assert_interrupted_before_move(signal.SIGINT, [[str(self.dest)]])
+
+    def test_signal_during_pause_respects_no_launch(self):
+        self.run_install("interrupt_during_sleep", stop=True)
+        self.assert_interrupted_before_move(signal.SIGTERM, [])
+
+    def test_signal_during_pause_does_not_launch_app_it_did_not_stop(self):
+        self.run_install("interrupt_during_sleep_not_running", stop=True, launch=True)
+        self.assert_interrupted_before_move(signal.SIGTERM, [])
+
+    def test_signal_during_pkill_still_relaunches_stopped_original(self):
+        # The signal is held until ICE_STOPPED records pkill's success.
+        self.run_install("interrupt_during_pkill", stop=True, launch=True)
+        self.assert_interrupted_before_move(signal.SIGTERM, [[str(self.dest)]])
+        self.assertFalse(any(name == "sleep" for name, _ in self.events))
+
+    def test_signal_during_pause_on_first_install_launches_nothing(self):
+        shutil.rmtree(self.dest)
+        self.assertEqual(self.run_install("interrupt_during_sleep", stop=True, launch=True).returncode, -signal.SIGTERM)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(self.opens(), [])
         self.assert_clean()
 
     def test_interrupt_during_restore_keeps_restored_app(self):
@@ -543,7 +610,8 @@ class InstallerTests(unittest.TestCase):
         self.assertIn(f"(PID {first.pid})", self.result.stdout)
         self.assertIn("Wait for it to finish", self.result.stdout)
         self.assert_old()
-        self.assertFalse(self.backups.exists())
+        # The first installer prepared the (still empty) backup folder before stopping Ice.
+        self.assertEqual(list(self.backups.iterdir()), [])
         self.assertEqual(self.lock_owner_pid(), first.pid)
         self.finish_first(first)
 
@@ -580,7 +648,7 @@ class InstallerTests(unittest.TestCase):
         self.assertIn(f"PID {first.pid} is not running", self.result.stdout)
         self.assertEqual(self.lock_owner_pid(), first.pid)
         self.assert_old()
-        self.assertFalse(self.backups.exists())
+        self.assertEqual(list(self.backups.iterdir()), [])  # prepared, but no backup made
         # The killed installer's staging copy is left behind as well.
         leftovers = list(self.tmp.iterdir())
         self.assertEqual(len(leftovers), 1)

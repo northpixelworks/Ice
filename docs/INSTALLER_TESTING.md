@@ -56,9 +56,11 @@ harness self-test for the `..` guard):
 | Foreign entries in the backup folder (other names, files, symlinks, `-100` suffix) | Ignored: not counted and never removed |
 | Invalid `ICE_KEEP_BACKUPS`, or removing an old backup fails | Warn only; install still succeeds |
 | Install fails | Nothing is pruned |
-| Moving old app to backup fails, or creating the backup folder fails | Existing app retained; staging cleaned; failure status preserved |
-| Backup move fails after writing a partial backup (cross-filesystem `mv` copies) | Existing app retained, never replaced by the partial backup |
+| Creating the backup folder fails | Checked before stopping Ice: nonzero exit, Ice never stopped, existing app retained, staging cleaned |
+| Moving old app to backup fails | Existing app retained; reopened exactly once only if the installer stopped it and launch is enabled; staging cleaned; failure status preserved |
+| Backup move fails after writing a partial backup (cross-filesystem `mv` copies) | Existing app retained, never replaced by the partial backup; reopened once if stopped and launch enabled |
 | SIGTERM (e.g. closed terminal) while the backup `mv` is still running, right after it, or during the destination copy | Wait for the running command, then restore the old fixture; relaunch only if stopped; exit by the signal |
+| SIGTERM or Ctrl-C (SIGINT) during the pause after `pkill`, or while `pkill` runs, before anything is moved | Original never moved, removed or replaced; reopened exactly once only if the installer stopped it and launch is enabled; nothing opened on a first install; exit by the signal |
 | SIGTERM while rollback's `mv` puts the old app back | Finish that rollback once, keep the restored app, then exit by the signal |
 | Removing incomplete app fails during rollback | Leave backup recoverable at its original path; never move it into the partial app; clean staging |
 | Moving backup back fails | Keep backup at reported path; clean staging; preserve original error status |
