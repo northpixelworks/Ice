@@ -124,15 +124,20 @@ struct ModernMenuBarLayoutPane: View {
     }
 
     private func tile(_ item: ModernMenuBarItem) -> some View {
-        VStack(spacing: 5) {
-            if let symbol = item.id.displaySymbol {
-                Image(systemName: symbol).font(.title2).foregroundStyle(.blue).frame(height: 26)
-            } else if let icon = appIcon(for: item) {
-                Image(nsImage: icon).resizable().scaledToFit().frame(width: 26, height: 26)
-            } else {
-                Image(systemName: "menubar.rectangle").font(.title2).frame(height: 26)
+        let name = item.id.systemDisplayName ?? item.appName ?? item.id.title
+        return VStack(spacing: 5) {
+            // Decorative: the name below identifies the item.
+            Group {
+                if let symbol = item.id.displaySymbol {
+                    Image(systemName: symbol).font(.title2).foregroundStyle(.blue).frame(height: 26)
+                } else if let icon = appIcon(for: item) {
+                    Image(nsImage: icon).resizable().scaledToFit().frame(width: 26, height: 26)
+                } else {
+                    Image(systemName: "menubar.rectangle").font(.title2).frame(height: 26)
+                }
             }
-            Text(item.id.systemDisplayName ?? item.appName ?? item.id.title)
+            .accessibilityHidden(true)
+            Text(name)
                 .font(.caption).lineLimit(2).multilineTextAlignment(.center)
             Menu("Move to…") {
                 ForEach(ModernMenuBarLayout.Section.allCases, id: \.self) { section in
@@ -141,6 +146,9 @@ struct ModernMenuBarLayoutPane: View {
                 }
             }
             .font(.caption2)
+            // Every tile has this button: name the item so VoiceOver can tell them apart.
+            .accessibilityLabel("Move \(name) to…")
+            .accessibilityValue("\(manager.layout.section(for: item.id).title) section")
             if !manager.canAssign(item) {
                 Text("Managed by macOS").font(.caption2).foregroundStyle(.secondary)
             }
@@ -151,7 +159,10 @@ struct ModernMenuBarLayoutPane: View {
         .padding(8).frame(maxWidth: .infinity, minHeight: 64)
         .background(.background, in: RoundedRectangle(cornerRadius: 6))
         .help("\(item.appName ?? item.id.bundleID) — \(item.id.title)")
-        .accessibilityLabel(item.id.systemDisplayName ?? item.appName ?? item.id.title)
+        // One labelled group. Without it the label below would replace the
+        // labels of every child, including the Move button and status notes.
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(name)
         .contextMenu {
             ForEach(ModernMenuBarLayout.Section.allCases, id: \.self) { section in
                 Button("Move to \(section.title)") { manager.assign(item, to: section) }

@@ -11,9 +11,24 @@ KEY_TMPDIR=""
 BACKUP_PATH=""
 INSTALL_DONE=0
 INSTALL_STARTED=0
+COPY_STARTED=0
+PENDING_SIGNAL=""
 ICE_STOPPED=0
+# Set right before the one launch, so recovery never opens Ice a second time.
+LAUNCH_DONE=0
+DEFER_SIGNALS=0
 DESTINATION_APP_PATH="${ICE_INSTALL_APP_PATH:-/Applications/Ice.app}"
 [[ "$DESTINATION_APP_PATH" == *.app ]] || { echo "ERROR: ICE_INSTALL_APP_PATH must end in .app: $DESTINATION_APP_PATH"; exit 1; }
+# One installer per destination. The lock sits in the app's folder, so every
+# spelling of that folder (symlinks, case on APFS) reaches the same lock.
+if [[ "$DESTINATION_APP_PATH" == */* ]]; then
+  INSTALL_LOCK="${DESTINATION_APP_PATH%/*}/.${DESTINATION_APP_PATH##*/}.install-lock"
+else
+  INSTALL_LOCK=".${DESTINATION_APP_PATH}.install-lock"
+fi
+# PID plus a random part: a stale lock from an earlier process that had our PID
+# is never mistaken for ours.
+LOCK_TOKEN="$$-$RANDOM$RANDOM"
 LOGIN_KEYCHAIN="$(
   security default-keychain -d user 2>/dev/null |
     sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' || true
@@ -34,14 +49,89 @@ cleanup_tmpdirs() {
   done
 }
 
+lock_owner() {
+  readlink "$INSTALL_LOCK" 2>/dev/null || true
+}
+
+# A symlink is created atomically together with its owner token, so no signal
+# can leave an ownerless lock (mkdir plus a PID file would have that window).
+# Ownership is read back instead of trusting ln's status.
+acquire_install_lock() {
+  # A first install may target a folder that does not exist yet (~/Applications).
+  if [[ "$INSTALL_LOCK" == */* && ! -d "${INSTALL_LOCK%/*}" ]]; then
+    mkdir -p "${INSTALL_LOCK%/*}" || { echo "ERROR: Could not create the destination folder: ${INSTALL_LOCK%/*}"; exit 1; }
+  fi
+  if [[ -e "$INSTALL_LOCK" && ! -L "$INSTALL_LOCK" ]]; then
+    # ln would create its link inside a directory here.
+    echo "ERROR: Install lock path is occupied by something else; nothing was changed: $INSTALL_LOCK"
+    exit 1
+  fi
+  ln -sn "$LOCK_TOKEN" "$INSTALL_LOCK" 2>/dev/null || true
+  local owner pid
+  owner="$(lock_owner)"
+  if [[ "$owner" == "$LOCK_TOKEN" ]]; then
+    return 0
+  fi
+  if [[ -z "$owner" ]]; then
+    echo "ERROR: Could not create the install lock; nothing was changed: $INSTALL_LOCK"
+    exit 1
+  fi
+
+  # Never break someone else's lock: a guess about a dead owner could let two
+  # installers move the same app.
+  pid="${owner%%-*}"
+  echo "ERROR: Another install into $DESTINATION_APP_PATH holds $INSTALL_LOCK (PID $pid); nothing was changed."
+  if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+    echo "  Wait for it to finish, then run the installer again."
+  else
+    echo "  PID $pid is not running (or belongs to another user): the lock is probably left over from a killed installer, crash or power loss."
+    # %q keeps the command usable for paths with quotes or spaces.
+    printf '  Make sure no installer is running and check %s and its backups, then remove the lock: rm %q\n' "$DESTINATION_APP_PATH" "$INSTALL_LOCK"
+  fi
+  exit 75
+}
+
+# Only the owner removes the lock; a refused installer leaves it alone.
+release_install_lock() {
+  if [[ "$(lock_owner)" == "$LOCK_TOKEN" ]]; then
+    rm -f "$INSTALL_LOCK"
+  fi
+}
+
+# Recovery never starts an app this installer did not stop, and honors
+# ICE_INSTALL_NO_LAUNCH. LAUNCH_DONE keeps it to one open per run.
+relaunch_if_stopped() {
+  if [[ "$ICE_STOPPED" == "1" && "$LAUNCH_DONE" != "1" && "${ICE_INSTALL_NO_LAUNCH:-0}" != "1" ]]; then
+    LAUNCH_DONE=1
+    open "$DESTINATION_APP_PATH" || true
+  fi
+}
+
 # If anything fails after the installed app was moved to its backup, put the
 # backup back so a failed install never leaves Ice missing or half-copied.
 restore_backup_if_incomplete() {
-  if [[ "$INSTALL_DONE" == "1" || "$INSTALL_STARTED" != "1" ]]; then
+  if [[ "$INSTALL_DONE" == "1" ]]; then
+    # Verified install, interrupted before its launch (e.g. while pruning):
+    # start the new app if this installer stopped the old one.
+    if [[ -e "$DESTINATION_APP_PATH" ]]; then
+      relaunch_if_stopped
+    fi
     return 0
   fi
-  # Interrupted or failed before the backup move: the installed app is untouched.
-  if [[ -n "$BACKUP_PATH" && ! -e "$BACKUP_PATH" && ! -L "$BACKUP_PATH" ]]; then
+  if [[ "$INSTALL_STARTED" != "1" ]]; then
+    # Stopped but nothing moved yet (e.g. Ctrl-C in the pause after pkill): the
+    # app at the destination is the untouched original. Never touch it; only
+    # start it again if this installer stopped it.
+    if [[ -e "$DESTINATION_APP_PATH" || -L "$DESTINATION_APP_PATH" ]]; then
+      relaunch_if_stopped
+    fi
+    return 0
+  fi
+  # Until the copy starts, an app at the destination is the untouched original
+  # (e.g. a failed backup move that left a partial backup): never replace it,
+  # but start it again if this installer stopped it.
+  if [[ "$COPY_STARTED" != "1" ]] && [[ -e "$DESTINATION_APP_PATH" || -L "$DESTINATION_APP_PATH" ]]; then
+    relaunch_if_stopped
     return 0
   fi
 
@@ -59,25 +149,55 @@ restore_backup_if_incomplete() {
   echo "  ERROR: Install did not finish; restoring the previous app."
   if mv "$BACKUP_PATH" "$DESTINATION_APP_PATH"; then
     echo "  Restored $DESTINATION_APP_PATH"
-    if [[ "$ICE_STOPPED" == "1" && "${ICE_INSTALL_NO_LAUNCH:-0}" != "1" ]]; then
-      open "$DESTINATION_APP_PATH" || true
-    fi
+    relaunch_if_stopped
   else
     echo "  ERROR: Could not restore the previous app; it is still at $BACKUP_PATH"
+  fi
+}
+
+# Recovery runs once: a signal arriving during it is held until it finishes
+# (a second run would delete the app it just restored), then exits by it.
+finish() {
+  trap - EXIT
+  trap 'PENDING_SIGNAL="${PENDING_SIGNAL:-HUP}"' HUP
+  trap 'PENDING_SIGNAL="${PENDING_SIGNAL:-INT}"' INT
+  trap 'PENDING_SIGNAL="${PENDING_SIGNAL:-TERM}"' TERM
+  set +e
+  restore_backup_if_incomplete
+  cleanup_tmpdirs
+  # Last, so no other installer starts while recovery is still running.
+  release_install_lock
+  if [[ -n "$PENDING_SIGNAL" ]]; then
+    trap - "$PENDING_SIGNAL"
+    kill -s "$PENDING_SIGNAL" "$$"
   fi
 }
 
 on_exit() {
   local status=$?
   # Recovery must not short-circuit cleanup, or replace the install's status.
-  trap - EXIT
-  set +e
-  restore_backup_if_incomplete
-  cleanup_tmpdirs
+  finish
   exit "$status"
 }
 
+# Bash runs a signal trap only after the running command returns, so recovery
+# never races a half-finished `mv` or `ditto`. Then exit by the same signal.
+on_signal() {
+  if [[ "$DEFER_SIGNALS" == "1" ]]; then
+    PENDING_SIGNAL="${PENDING_SIGNAL:-$1}"
+    return
+  fi
+  PENDING_SIGNAL="$1"
+  finish
+}
+
 trap on_exit EXIT
+trap 'on_signal HUP' HUP
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
+
+# Lock before building or touching the keychain or the installed app.
+acquire_install_lock
 
 # No -v: the self-signed certificate is never "trusted", but codesign can still
 # use it, and its fixed fingerprint keeps the Accessibility grant across builds.
@@ -313,25 +433,40 @@ resolve_signing_identity
 echo "=== Signing ==="
 stage_and_sign_app
 
-# Pick the backup name before stopping Ice, so a name clash exits with Ice untouched.
+# Pick the backup name before stopping Ice. Two installs in the same second get
+# -2, -3, ... instead of failing; an existing entry is never touched or reused.
 backup_dir="${DESTINATION_APP_PATH%.app}-backups.noindex"
 backup_path=""
 if [[ -e "$DESTINATION_APP_PATH" || -L "$DESTINATION_APP_PATH" ]]; then
-  backup_path="$backup_dir/Ice-$(date +%Y%m%d-%H%M%S).app"
-  [[ ! -e "$backup_path" && ! -L "$backup_path" ]] || { echo "ERROR: Backup already exists: $backup_path"; exit 1; }
+  backup_stem="$backup_dir/Ice-$(date +%Y%m%d-%H%M%S)"
+  backup_path="$backup_stem.app"
+  backup_suffix=1
+  while [[ -e "$backup_path" || -L "$backup_path" ]]; do
+    backup_suffix=$((backup_suffix + 1))
+    (( backup_suffix <= 99 )) || { echo "ERROR: No free backup name for $backup_stem.app; nothing was changed."; exit 1; }
+    backup_path="$backup_stem-$backup_suffix.app"
+  done
+  # Also before stopping: a folder that cannot be created leaves Ice running.
+  mkdir -p "$backup_dir" || { echo "ERROR: Could not create the backup folder $backup_dir; nothing was changed."; exit 1; }
 fi
 
 if [[ "${ICE_INSTALL_NO_STOP:-0}" != "1" ]]; then
   echo "=== Stopping Ice ==="
+  # Hold signals until ICE_STOPPED matches what pkill did, so recovery knows
+  # whether to start the original again.
+  DEFER_SIGNALS=1
   if pkill -x Ice 2>/dev/null; then
     ICE_STOPPED=1
+  fi
+  DEFER_SIGNALS=0
+  if [[ -n "$PENDING_SIGNAL" ]]; then
+    on_signal "$PENDING_SIGNAL"
   fi
   sleep 1
 fi
 
 echo "=== Installing ==="
 if [[ -n "$backup_path" ]]; then
-  mkdir -p "$backup_dir"
   # Record the backup before the move, so an interrupt right after it still restores.
   BACKUP_PATH="$backup_path"
   INSTALL_STARTED=1
@@ -339,13 +474,68 @@ if [[ -n "$backup_path" ]]; then
   echo "  Previous app preserved at $backup_path"
 fi
 INSTALL_STARTED=1
+COPY_STARTED=1
 ditto --norsrc --noextattr "$STAGED_APP_PATH" "$DESTINATION_APP_PATH"
 codesign --verify --deep --strict "$DESTINATION_APP_PATH"
 INSTALL_DONE=1
 
+# Keep only the newest backups. Runs after a verified install, so a failure here
+# only warns. Touches nothing but real folders named like our own backups.
+prune_backups() {
+  local keep="${ICE_KEEP_BACKUPS:-5}"
+  [[ "$keep" =~ ^[1-9][0-9]*$ ]] || { echo "  WARN: ICE_KEEP_BACKUPS must be a positive number; no backups removed."; return 0; }
+  [[ -d "$backup_dir" && ! -L "$backup_dir" ]] || return 0
+  # Byte order for [[ < ]], whatever the user's locale.
+  local LC_ALL=C
+  local entry name suffix key
+  local -a keys=()
+  for entry in "$backup_dir"/Ice-*.app; do
+    name="${entry##*/}"
+    [[ "$name" =~ ^Ice-([0-9]{8}-[0-9]{6})(-([0-9]{1,2}))?\.app$ ]] || continue
+    [[ -d "$entry" && ! -L "$entry" ]] || continue
+    suffix="${BASH_REMATCH[3]:-1}"
+    # Sortable key: timestamp, then -2, -3 ... after the plain name.
+    printf -v key '%s-%02d' "${BASH_REMATCH[1]}" "$suffix"
+    keys+=("$key/$name")
+  done
+  (( ${#keys[@]} > keep )) || return 0
+  # Newest first (insertion sort: the installer's PATH has no sort).
+  local i j current
+  for ((i = 1; i < ${#keys[@]}; i++)); do
+    current="${keys[i]}"
+    for ((j = i - 1; j >= 0; j--)); do
+      [[ "${keys[j]}" < "$current" ]] || break
+      keys[j + 1]="${keys[j]}"
+    done
+    keys[j + 1]="$current"
+  done
+  echo "=== Removing old backups (keeping newest $keep) ==="
+  for ((i = keep; i < ${#keys[@]}; i++)); do
+    entry="$backup_dir/${keys[i]#*/}"
+    # Never remove the backup this run just made, even with a skewed clock.
+    [[ "$entry" != "$backup_path" ]] || continue
+    if rm -rf "$entry"; then
+      echo "  Removed $entry"
+    else
+      echo "  WARN: Could not remove old backup $entry"
+    fi
+  done
+}
+prune_backups
+
 if [[ "${ICE_INSTALL_NO_LAUNCH:-0}" != "1" ]]; then
   echo "=== Launching ==="
-  open "$DESTINATION_APP_PATH"
+  # Hold signals while open runs: a signal now must not make recovery open again.
+  DEFER_SIGNALS=1
+  LAUNCH_DONE=1
+  launch_status=0
+  open "$DESTINATION_APP_PATH" || launch_status=$?
+  DEFER_SIGNALS=0
+  if [[ -n "$PENDING_SIGNAL" ]]; then
+    on_signal "$PENDING_SIGNAL"
+  fi
+  # Keep open's failure status, as before.
+  (( launch_status == 0 )) || exit "$launch_status"
 fi
 
 if [[ "$SIGNING_IDENTITY" == "-" ]]; then
