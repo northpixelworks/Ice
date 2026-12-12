@@ -14,6 +14,9 @@ INSTALL_STARTED=0
 COPY_STARTED=0
 PENDING_SIGNAL=""
 ICE_STOPPED=0
+# Set right before the one launch, so recovery never opens Ice a second time.
+LAUNCH_DONE=0
+DEFER_SIGNALS=0
 DESTINATION_APP_PATH="${ICE_INSTALL_APP_PATH:-/Applications/Ice.app}"
 [[ "$DESTINATION_APP_PATH" == *.app ]] || { echo "ERROR: ICE_INSTALL_APP_PATH must end in .app: $DESTINATION_APP_PATH"; exit 1; }
 # One installer per destination. The lock sits in the app's folder, so every
@@ -95,15 +98,40 @@ release_install_lock() {
   fi
 }
 
+# Recovery never starts an app this installer did not stop, and honors
+# ICE_INSTALL_NO_LAUNCH. LAUNCH_DONE keeps it to one open per run.
+relaunch_if_stopped() {
+  if [[ "$ICE_STOPPED" == "1" && "$LAUNCH_DONE" != "1" && "${ICE_INSTALL_NO_LAUNCH:-0}" != "1" ]]; then
+    LAUNCH_DONE=1
+    open "$DESTINATION_APP_PATH" || true
+  fi
+}
+
 # If anything fails after the installed app was moved to its backup, put the
 # backup back so a failed install never leaves Ice missing or half-copied.
 restore_backup_if_incomplete() {
-  if [[ "$INSTALL_DONE" == "1" || "$INSTALL_STARTED" != "1" ]]; then
+  if [[ "$INSTALL_DONE" == "1" ]]; then
+    # Verified install, interrupted before its launch (e.g. while pruning):
+    # start the new app if this installer stopped the old one.
+    if [[ -e "$DESTINATION_APP_PATH" ]]; then
+      relaunch_if_stopped
+    fi
+    return 0
+  fi
+  if [[ "$INSTALL_STARTED" != "1" ]]; then
+    # Stopped but nothing moved yet (e.g. Ctrl-C in the pause after pkill): the
+    # app at the destination is the untouched original. Never touch it; only
+    # start it again if this installer stopped it.
+    if [[ -e "$DESTINATION_APP_PATH" || -L "$DESTINATION_APP_PATH" ]]; then
+      relaunch_if_stopped
+    fi
     return 0
   fi
   # Until the copy starts, an app at the destination is the untouched original
-  # (e.g. a failed backup move that left a partial backup): never replace it.
+  # (e.g. a failed backup move that left a partial backup): never replace it,
+  # but start it again if this installer stopped it.
   if [[ "$COPY_STARTED" != "1" ]] && [[ -e "$DESTINATION_APP_PATH" || -L "$DESTINATION_APP_PATH" ]]; then
+    relaunch_if_stopped
     return 0
   fi
 
@@ -121,9 +149,7 @@ restore_backup_if_incomplete() {
   echo "  ERROR: Install did not finish; restoring the previous app."
   if mv "$BACKUP_PATH" "$DESTINATION_APP_PATH"; then
     echo "  Restored $DESTINATION_APP_PATH"
-    if [[ "$ICE_STOPPED" == "1" && "${ICE_INSTALL_NO_LAUNCH:-0}" != "1" ]]; then
-      open "$DESTINATION_APP_PATH" || true
-    fi
+    relaunch_if_stopped
   else
     echo "  ERROR: Could not restore the previous app; it is still at $BACKUP_PATH"
   fi
@@ -157,6 +183,10 @@ on_exit() {
 # Bash runs a signal trap only after the running command returns, so recovery
 # never races a half-finished `mv` or `ditto`. Then exit by the same signal.
 on_signal() {
+  if [[ "$DEFER_SIGNALS" == "1" ]]; then
+    PENDING_SIGNAL="${PENDING_SIGNAL:-$1}"
+    return
+  fi
   PENDING_SIGNAL="$1"
   finish
 }
@@ -416,19 +446,27 @@ if [[ -e "$DESTINATION_APP_PATH" || -L "$DESTINATION_APP_PATH" ]]; then
     (( backup_suffix <= 99 )) || { echo "ERROR: No free backup name for $backup_stem.app; nothing was changed."; exit 1; }
     backup_path="$backup_stem-$backup_suffix.app"
   done
+  # Also before stopping: a folder that cannot be created leaves Ice running.
+  mkdir -p "$backup_dir" || { echo "ERROR: Could not create the backup folder $backup_dir; nothing was changed."; exit 1; }
 fi
 
 if [[ "${ICE_INSTALL_NO_STOP:-0}" != "1" ]]; then
   echo "=== Stopping Ice ==="
+  # Hold signals until ICE_STOPPED matches what pkill did, so recovery knows
+  # whether to start the original again.
+  DEFER_SIGNALS=1
   if pkill -x Ice 2>/dev/null; then
     ICE_STOPPED=1
+  fi
+  DEFER_SIGNALS=0
+  if [[ -n "$PENDING_SIGNAL" ]]; then
+    on_signal "$PENDING_SIGNAL"
   fi
   sleep 1
 fi
 
 echo "=== Installing ==="
 if [[ -n "$backup_path" ]]; then
-  mkdir -p "$backup_dir"
   # Record the backup before the move, so an interrupt right after it still restores.
   BACKUP_PATH="$backup_path"
   INSTALL_STARTED=1
@@ -487,7 +525,17 @@ prune_backups
 
 if [[ "${ICE_INSTALL_NO_LAUNCH:-0}" != "1" ]]; then
   echo "=== Launching ==="
-  open "$DESTINATION_APP_PATH"
+  # Hold signals while open runs: a signal now must not make recovery open again.
+  DEFER_SIGNALS=1
+  LAUNCH_DONE=1
+  launch_status=0
+  open "$DESTINATION_APP_PATH" || launch_status=$?
+  DEFER_SIGNALS=0
+  if [[ -n "$PENDING_SIGNAL" ]]; then
+    on_signal "$PENDING_SIGNAL"
+  fi
+  # Keep open's failure status, as before.
+  (( launch_status == 0 )) || exit "$launch_status"
 fi
 
 if [[ "$SIGNING_IDENTITY" == "-" ]]; then
