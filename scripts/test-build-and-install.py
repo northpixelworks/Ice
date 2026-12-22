@@ -188,13 +188,13 @@ class InstallerTests(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         self.source = self.root / "source" / "Ice.app"
         self.dest = self.root / "Applications" / "Ice.app"
-        self.backups = self.dest.parent / "Ice-backups.noindex"
+        self.backups = self.root / "home" / "Library" / "Application Support" / "Ice-backups.noindex"
         self.backup = self.backups / "Ice-20261029-120000.app"
         self.lock = self.dest.parent / ".Ice.app.install-lock"
         self.gate = self.root / "gate"
         self.bin = self.root / "bin"
         self.tmp = self.root / "tmp"
-        for directory in (self.bin, self.tmp, self.dest.parent, self.root / "home"):
+        for directory in (self.bin, self.tmp, self.dest.parent, self.backups.parent):
             directory.mkdir(parents=True)
         for app, version in ((self.source, "new"), (self.dest, "old")):
             (app / "Contents").mkdir(parents=True)
@@ -222,6 +222,8 @@ class InstallerTests(unittest.TestCase):
             "TMPDIR": str(self.tmp), "TEST_ROOT": str(self.root),
             "ICE_INSTALL_SOURCE": str(self.source),
             "ICE_INSTALL_APP_PATH": str(self.dest),
+            # Exercise the production backup layout without targeting /Applications.
+            "ICE_BACKUP_DIR": str(self.backups),
             "ICE_INSTALL_NO_STOP": "1", "ICE_INSTALL_NO_LAUNCH": "1",
         }
 
@@ -730,7 +732,6 @@ class InstallerTests(unittest.TestCase):
         folder = self.root / "Mario's Apps"
         self.dest.parent.rename(folder)
         self.dest, self.lock = folder / "Ice.app", folder / ".Ice.app.install-lock"
-        self.backups = folder / "Ice-backups.noindex"
         self.env["ICE_INSTALL_APP_PATH"] = str(self.dest)
         dead = subprocess.Popen([sys.executable, "-c", ""])
         dead.wait()
@@ -785,6 +786,26 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.run_install().returncode, 0, self.result.stdout)
         self.assertEqual((self.dest / "signed").read_text(), "-")
         self.assertFalse(any(name == "openssl" for name, _ in self.events))
+        self.assert_clean()
+
+    def test_scratch_install_cannot_prune_production_backups(self):
+        del self.env["ICE_BACKUP_DIR"]
+        self.make_backups(*(f"Ice-20261028-10000{n}.app" for n in range(5)))
+        original = sorted(self.backups.iterdir())
+        self.assertEqual(self.run_install().returncode, 0, self.result.stdout)
+        self.assertEqual(sorted(self.backups.iterdir()), original)
+        scratch_backup = self.dest.parent / "Ice-backups.noindex" / self.backup.name
+        self.assertEqual((scratch_backup / "Contents/version").read_text(), "old")
+        self.assert_clean()
+
+    def test_backups_stay_outside_applications_and_honor_override(self):
+        self.assertEqual(self.run_install().returncode, 0, self.result.stdout)
+        self.assertFalse((self.dest.parent / "Ice-backups.noindex").exists())
+        self.assertTrue(self.backup.is_dir())
+        custom_backups = self.root / "custom backups"
+        self.env["ICE_BACKUP_DIR"] = str(custom_backups)
+        self.assertEqual(self.run_install().returncode, 0, self.result.stdout)
+        self.assertTrue((custom_backups / "Ice-20261029-120000.app").is_dir())
         self.assert_clean()
 
 

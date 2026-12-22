@@ -435,7 +435,15 @@ stage_and_sign_app
 
 # Pick the backup name before stopping Ice. Two installs in the same second get
 # -2, -3, ... instead of failing; an existing entry is never touched or reused.
-backup_dir="${DESTINATION_APP_PATH%.app}-backups.noindex"
+# Keep the standard app's backups out of launchers. A scratch install must
+# never share the standard app's retention pool or prune its rollback copies.
+if [[ -n "${ICE_BACKUP_DIR:-}" ]]; then
+  backup_dir="$ICE_BACKUP_DIR"
+elif [[ "$DESTINATION_APP_PATH" == "/Applications/Ice.app" ]]; then
+  backup_dir="$HOME/Library/Application Support/Ice-backups.noindex"
+else
+  backup_dir="${DESTINATION_APP_PATH%.app}-backups.noindex"
+fi
 backup_path=""
 if [[ -e "$DESTINATION_APP_PATH" || -L "$DESTINATION_APP_PATH" ]]; then
   backup_stem="$backup_dir/Ice-$(date +%Y%m%d-%H%M%S)"
