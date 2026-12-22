@@ -189,20 +189,11 @@ enum ModernMoveVerification {
         before: [ModernMoveVerificationItem],
         after: [ModernMoveVerificationItem]
     ) -> Bool {
-        guard let beforeSource = before.firstIndex(where: { $0.id == id }),
-              let beforeTarget = before.firstIndex(where: { $0.id == targetID }),
+        guard before.contains(where: { $0.id == id }),
+              before.contains(where: { $0.id == targetID }),
               let afterSource = after.firstIndex(where: { $0.id == id }),
-              let afterTarget = after.firstIndex(where: { $0.id == targetID }),
-              afterSource < afterTarget
+              let afterTarget = after.firstIndex(where: { $0.id == targetID })
         else { return false }
-
-        if beforeSource > beforeTarget {
-            return true
-        }
-
-        if beforeSource + 1 == beforeTarget {
-            return true
-        }
 
         return afterSource + 1 == afterTarget
     }

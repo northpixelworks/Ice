@@ -267,6 +267,25 @@ final class ModernVisibilityLifecycleTests: XCTestCase {
         )
     }
 
+    func testMoveVerificationRejectsOvershootAndLostAdjacency() {
+        let source = ModernItemID.status(bundle: "example.source", title: "Item")
+        let middle = ModernItemID.status(bundle: "example.middle", title: "Item")
+        let target = ModernItemID.status(bundle: "example.target", title: "Item")
+        func order(_ ids: [ModernItemID]) -> [ModernMoveVerificationItem] {
+            ids.enumerated().map { ModernMoveVerificationItem(id: $0.element, midX: CGFloat($0.offset) * 10) }
+        }
+
+        for initial in [[middle, target, source], [source, target, middle]] {
+            let before = order(initial)
+            XCTAssertFalse(ModernMoveVerification.acceptedMoveBefore(
+                source, targetID: target, before: before, after: order([source, middle, target])
+            ))
+            XCTAssertTrue(ModernMoveVerification.acceptedMoveBefore(
+                source, targetID: target, before: before, after: order([middle, source, target])
+            ))
+        }
+    }
+
     func testMoveVerificationAcceptsNewBeforeTargetOrder() {
         let source = ModernItemID.status(bundle: "example.source", title: "Item")
         let target = ModernItemID.status(bundle: "example.target", title: "Item")
