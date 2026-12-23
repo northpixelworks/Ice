@@ -13,6 +13,11 @@ GitHub runs everything for other people's pull requests, for re-runs, for owner
 pull requests labelled `run-on-github`, and when the repository variable
 `LOCAL_OWNER_PR_CHECKS` is not `true`.
 Adding the label to an open pull request, draft or not, starts the checks at once.
+For an owner pull request use the label, not a re-run: after a re-run, adding any
+other label starts a new, skipped run that hides the earlier result. The label does
+not start **Build Ice Artifact**, which never runs for pull requests.
+
+The skipped Mac jobs must not be required checks in branch protection.
 
 The Studio covers macOS 27 only. Start these by hand in the Actions tab when needed:
 

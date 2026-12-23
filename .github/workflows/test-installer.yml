@@ -31,6 +31,7 @@ jobs:
         # (docs/TESTING.md), so those only need Linux here. Everything else, manual
         # runs and re-runs get all three. macOS ships Bash 3.2 as /bin/bash, which
         # build-and-install.sh uses.
+        # Never make the macOS jobs required checks: they are absent from owner PRs.
         include: >-
           ${{ fromJSON((
             vars.LOCAL_OWNER_PR_CHECKS == 'true' &&
