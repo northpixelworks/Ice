@@ -23,7 +23,6 @@ jobs:
             !contains(github.event.pull_request.labels.*.name, 'run-on-github') &&
             github.event.pull_request.base.ref == 'main' &&
             github.event.pull_request.head.repo.full_name == github.repository &&
-            toJSON(github.event.pull_request.draft) == 'false' &&
             github.event.pull_request.user.login == 'northpixelworks'
           )
         )

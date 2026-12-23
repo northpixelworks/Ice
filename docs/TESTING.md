@@ -6,10 +6,13 @@ The owner's own pushes to `main` and pull requests are checked on the Mac Studio
 by the private `local-pr-checks` service: SwiftLint, the XCTest suite, a Release
 build and the installer tests. The result is the `studio/ci` status on the
 commit. GitHub skips its Mac jobs for these; the Linux installer test still runs.
+Draft pull requests are skipped too; the Studio checks them once they are marked
+ready for review.
 
 GitHub runs everything for other people's pull requests, for re-runs, for owner
 pull requests labelled `run-on-github`, and when the repository variable
 `LOCAL_OWNER_PR_CHECKS` is not `true`.
+Adding the label to an open pull request, draft or not, starts the checks at once.
 
 The Studio covers macOS 27 only. Start these by hand in the Actions tab when needed:
 
