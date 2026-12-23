@@ -7,13 +7,34 @@ on:
       - ".swiftlint.yml"
       - "**/*.swift"
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".github/workflows/lint.yml"
       - ".swiftlint.yml"
       - "**/*.swift"
+  workflow_dispatch:
 jobs:
   swiftlint:
-    if: '!github.event.pull_request.merged'
+    # The Mac Studio checks the owner's own pushes and PRs (docs/TESTING.md).
+    if: >-
+      !github.event.pull_request.merged &&
+      !(
+        vars.LOCAL_OWNER_PR_CHECKS == 'true' &&
+        github.run_attempt == 1 &&
+        github.actor == 'northpixelworks' &&
+        github.triggering_actor == 'northpixelworks' &&
+        (
+          github.event_name == 'push' ||
+          (
+            github.event_name == 'pull_request' &&
+            !contains(github.event.pull_request.labels.*.name, 'run-on-github') &&
+            github.event.pull_request.base.ref == 'main' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            toJSON(github.event.pull_request.draft) == 'false' &&
+            github.event.pull_request.user.login == 'northpixelworks'
+          )
+        )
+      )
     runs-on: macos-latest
     permissions:
       contents: read

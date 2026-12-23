@@ -1,8 +1,30 @@
 # XCTest verification
 
+## Where the checks run
+
+The owner's own pushes to `main` and pull requests are checked on the Mac Studio
+by the private `local-pr-checks` service: SwiftLint, the XCTest suite, a Release
+build and the installer tests. The result is the `studio/ci` status on the
+commit. GitHub skips its Mac jobs for these; the Linux installer test still runs.
+
+GitHub runs everything for other people's pull requests, for re-runs, for owner
+pull requests labelled `run-on-github`, and when the repository variable
+`LOCAL_OWNER_PR_CHECKS` is not `true`.
+
+The Studio covers macOS 27 only. Start these by hand in the Actions tab when needed:
+
+- **Test Ice** for the macOS 26 / Xcode 26.6 combination.
+- **Build Ice Artifact** before using `build-and-install.sh` on a Mac without
+  Xcode. It installs the newest successful artifact, which can be older than `main`.
+
+On the Studio the suite is loaded with `xctest`, without starting Ice.app, so a
+test must not rely on a running host app (create `NSApplication.shared` if needed).
+
+## GitHub workflow
+
 `.github/workflows/test.yml` runs the shared `Ice` scheme, including
-`IceTests.xctest`, for every push to `main` and every pull request targeting
-`main`. There are no path filters or test exclusions. A failed `xcodebuild`
+`IceTests.xctest`, for pushes to `main` and pull requests targeting `main`,
+except those the Mac Studio checks. There are no path filters or test exclusions. A failed `xcodebuild`
 command fails the check; the job has a 30-minute timeout.
 
 Use a full Xcode installation and inspect the schemes before running locally:

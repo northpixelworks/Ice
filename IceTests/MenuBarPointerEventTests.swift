@@ -73,6 +73,7 @@ final class MenuBarPointerEventTests: XCTestCase {
     /// preference used to copy the whole global defaults domain.
     @MainActor
     func testMenuBarFrameReusesOneAutoHidePreferenceRead() throws {
+        _ = NSApplication.shared // The frame reads NSApp, which is nil without a host app.
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
         let original = Defaults.MenuBarAutoHide.read
         var reads = 0
