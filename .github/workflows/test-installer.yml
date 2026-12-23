@@ -9,6 +9,9 @@ on:
       - scripts/test-build-and-install.py
       - .github/workflows/test-installer.yml
   pull_request:
+    # labeled: adding run-on-github starts the Mac jobs at once. Other labels are
+    # not filtered out, as a skipped run would hide an earlier failure.
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - build-and-install.sh
       - scripts/test-build-and-install.py
@@ -24,17 +27,34 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            bash: system
-            bash-major: 5
-          # macOS ships Bash 3.2 as /bin/bash, which build-and-install.sh uses.
-          - os: macos-latest
-            bash: system
-            bash-major: 3
-          - os: macos-latest
-            bash: homebrew
-            bash-major: 5
+        # The Mac Studio covers macOS for the owner's own pushes and PRs
+        # (docs/TESTING.md), so those only need Linux here. Everything else, manual
+        # runs and re-runs get all three. macOS ships Bash 3.2 as /bin/bash, which
+        # build-and-install.sh uses.
+        # Never make the macOS jobs required checks: they are absent from owner PRs.
+        include: >-
+          ${{ fromJSON((
+            vars.LOCAL_OWNER_PR_CHECKS == 'true' &&
+            github.run_attempt == 1 &&
+            github.actor == 'northpixelworks' &&
+            github.triggering_actor == 'northpixelworks' &&
+            (
+              github.event_name == 'push' ||
+              (
+                github.event_name == 'pull_request' &&
+                !contains(github.event.pull_request.labels.*.name, 'run-on-github') &&
+                github.event.pull_request.base.ref == 'main' &&
+                github.event.pull_request.head.repo.full_name == github.repository &&
+                github.event.pull_request.user.login == 'northpixelworks'
+              )
+            )
+          ) && '[
+            {"os": "ubuntu-latest", "bash": "system", "bash-major": 5}
+          ]' || '[
+            {"os": "ubuntu-latest", "bash": "system", "bash-major": 5},
+            {"os": "macos-latest", "bash": "system", "bash-major": 3},
+            {"os": "macos-latest", "bash": "homebrew", "bash-major": 5}
+          ]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:

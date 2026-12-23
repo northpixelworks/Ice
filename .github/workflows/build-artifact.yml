@@ -9,6 +9,16 @@ on:
 jobs:
   build:
     name: Build app
+    # Runs only for pushes to main and by hand, never for PRs. The Mac Studio
+    # builds what the owner pushes or merges to main (docs/TESTING.md).
+    if: >-
+      !(
+        vars.LOCAL_OWNER_PR_CHECKS == 'true' &&
+        github.run_attempt == 1 &&
+        github.event_name == 'push' &&
+        github.actor == 'northpixelworks' &&
+        github.triggering_actor == 'northpixelworks'
+      )
     runs-on: macos-latest
     steps:
       - name: Check out repository
