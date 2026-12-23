@@ -1,0 +1,32 @@
+name: Run on GitHub
+
+# Adding the run-on-github label to an open PR starts all checks on GitHub.
+# The checks themselves do not react to labels: every label would start a new run,
+# and a skipped one would hide an earlier failure.
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  actions: write
+
+jobs:
+  start:
+    name: Start checks
+    # PRs from forks have a read-only token and always run on GitHub anyway.
+    if: >-
+      github.event.label.name == 'run-on-github' &&
+      github.event.pull_request.state == 'open' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start the checks for the PR branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          for workflow in test.yml lint.yml test-installer.yml; do
+            gh workflow run "$workflow" --ref "$BRANCH"
+          done

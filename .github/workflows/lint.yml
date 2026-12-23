@@ -7,9 +7,6 @@ on:
       - ".swiftlint.yml"
       - "**/*.swift"
   pull_request:
-    # labeled: adding run-on-github starts the Mac jobs at once. Other labels are
-    # not filtered out, as a skipped run would hide an earlier failure.
-    types: [opened, synchronize, reopened, labeled]
     paths:
       - ".github/workflows/lint.yml"
       - ".swiftlint.yml"
